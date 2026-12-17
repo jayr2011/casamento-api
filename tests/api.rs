@@ -1,0 +1,276 @@
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use casamento_api::build_app;
+use casamento_api::storage::Storage;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const TOKEN: &str = "token-de-teste";
+
+fn app_de_teste() -> (axum::Router, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let caminho = dir.path().join("teste.redb").to_str().unwrap().to_string();
+
+    let storage = Storage::abrir(&caminho).unwrap();
+    (build_app(storage, TOKEN.to_string()), dir)
+}
+
+async fn corpo_json(response: axum::response::Response) -> Value {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn req_admin(method: &str, uri: &str, body: Option<Value>) -> Request<Body> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {TOKEN}"));
+    match body {
+        Some(json_body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(json_body.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+async fn criar_convite(app: &axum::Router, nome: &str) -> Value {
+    let response = app
+        .clone()
+        .oneshot(req_admin(
+            "POST",
+            "/convites",
+            Some(json!([{ "nome": nome }])),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    corpo[0].clone()
+}
+
+#[tokio::test]
+async fn criar_convites_sem_token_retorna_401() {
+    let (app, _dir) = app_de_teste();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/convites")
+        .header("content-type", "application/json")
+        .body(Body::from(json!([{ "nome": "Maria" }]).to_string()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn criar_convites_retorna_codigos_unicos() {
+    let (app, _dir) = app_de_teste();
+    let response = app
+        .clone()
+        .oneshot(req_admin(
+            "POST",
+            "/convites",
+            Some(json!([{ "nome": "Maria Silva" }, { "nome": "João Santos" }])),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    let convites = corpo.as_array().unwrap();
+    assert_eq!(convites.len(), 2);
+    assert_eq!(convites[0]["nome"], "Maria Silva");
+    assert_eq!(convites[0]["status"], "pendente");
+    assert_eq!(convites[0]["codigo"].as_str().unwrap().len(), 8);
+    assert_ne!(convites[0]["codigo"], convites[1]["codigo"]);
+}
+
+#[tokio::test]
+async fn criar_convites_lista_vazia_retorna_400() {
+    let (app, _dir) = app_de_teste();
+    let response = app
+        .oneshot(req_admin("POST", "/convites", Some(json!([]))))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn convidado_consulta_proprio_convite() {
+    let (app, _dir) = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/convites/{codigo}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    assert_eq!(corpo["nome"], "Maria Silva");
+    assert_eq!(corpo["status"], "pendente");
+}
+
+#[tokio::test]
+async fn convite_inexistente_retorna_404() {
+    let (app, _dir) = app_de_teste();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/convites/NAOEXISTE")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn convidado_confirma_presenca_com_dados() {
+    let (app, _dir) = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    let confirmacao = json!({
+        "confirmado": true,
+        "whatsapp": "11999998888",
+        "email": "maria@exemplo.com",
+        "restricao_alimentar": "vegetariana",
+        "mensagem": "Mal posso esperar!"
+    });
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/convites/{codigo}/confirmacao"))
+                .header("content-type", "application/json")
+                .body(Body::from(confirmacao.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    assert_eq!(corpo["status"], "confirmado");
+    assert_eq!(corpo["whatsapp"], "11999998888");
+    assert_eq!(corpo["restricao_alimentar"], "vegetariana");
+    assert_eq!(corpo["mensagem"], "Mal posso esperar!");
+}
+
+#[tokio::test]
+async fn convidado_recusa_presenca() {
+    let (app, _dir) = app_de_teste();
+    let convite = criar_convite(&app, "João Santos").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/convites/{codigo}/confirmacao"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "confirmado": false }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    assert_eq!(corpo["status"], "recusado");
+}
+
+#[tokio::test]
+async fn confirmacao_pode_ser_reeditada() {
+    let (app, _dir) = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    for confirmado in [true, false] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/convites/{codigo}/confirmacao"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "confirmado": confirmado }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/convites/{codigo}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let corpo = corpo_json(response).await;
+    assert_eq!(corpo["status"], "recusado");
+}
+
+#[tokio::test]
+async fn admin_lista_todos_os_convites() {
+    let (app, _dir) = app_de_teste();
+    criar_convite(&app, "Maria Silva").await;
+    criar_convite(&app, "João Santos").await;
+
+    let response = app
+        .clone()
+        .oneshot(req_admin("GET", "/convites", None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    assert_eq!(corpo.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn listar_convites_sem_token_retorna_401() {
+    let (app, _dir) = app_de_teste();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/convites")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn campos_vazios_sao_tratados_como_ausentes() {
+    let (app, _dir) = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/convites/{codigo}/confirmacao"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "confirmado": true, "whatsapp": "   ", "mensagem": "" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    assert!(corpo.get("whatsapp").is_none() || corpo["whatsapp"].is_null());
+    assert!(corpo.get("mensagem").is_none() || corpo["mensagem"].is_null());
+}

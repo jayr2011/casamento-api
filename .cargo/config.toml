@@ -1,0 +1,8 @@
+# Workaround para o toolchain windows-gnu: o rustc procura "dlltool" no PATH e
+# não o encontra; apontamos diretamente o dlltool do self-contained do rustup.
+# Depende de as.exe copiado para a mesma pasta self-contained
+# (ver docs/2026-12-17-mvp-api-convites.md).
+[target.x86_64-pc-windows-gnu]
+rustflags = [
+  "-C", 'dlltool=C:\Users\junio\.rustup\toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained\dlltool.exe',
+]
