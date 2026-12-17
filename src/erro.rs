@@ -68,3 +68,10 @@ impl From<redb::StorageError> for ApiError {
         ApiError::Interno
     }
 }
+
+impl From<crate::storage::ErroStorage> for ApiError {
+    fn from(err: crate::storage::ErroStorage) -> Self {
+        tracing::error!(error = %err, "erro no armazenamento");
+        ApiError::Interno
+    }
+}

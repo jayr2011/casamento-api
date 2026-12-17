@@ -95,24 +95,25 @@ pub async fn criar_convites(
             ));
         }
 
-        let mut codigo = gerar_codigo();
-        while state.storage.existe(&codigo)? {
-            codigo = gerar_codigo();
-        }
+        loop {
+            let codigo_candidato = gerar_codigo();
+            let convite = Convite {
+                codigo: codigo_candidato,
+                nome: nome.clone(),
+                status: Status::Pendente,
+                whatsapp: None,
+                email: None,
+                restricao_alimentar: None,
+                mensagem: None,
+                criado_em: agora.clone(),
+                atualizado_em: agora.clone(),
+            };
 
-        let convite = Convite {
-            codigo,
-            nome,
-            status: Status::Pendente,
-            whatsapp: None,
-            email: None,
-            restricao_alimentar: None,
-            mensagem: None,
-            criado_em: agora.clone(),
-            atualizado_em: agora.clone(),
-        };
-        state.storage.inserir(&convite)?;
-        criados.push(convite);
+            if state.storage.inserir_se_ausente(&convite)? {
+                criados.push(convite);
+                break;
+            }
+        }
     }
 
     Ok(Json(criados))
