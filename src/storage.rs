@@ -1,26 +1,31 @@
+use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::sync::Arc;
+use std::str::FromStr;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
-use redb::{Database, Entry, ReadableDatabase, ReadableTable, TableDefinition};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-use crate::model::Convite;
-
-const CONVITES: TableDefinition<&str, &str> = TableDefinition::new("convites");
+use crate::codigo::gerar_codigo;
+use crate::model::{Convite, Status};
 
 #[derive(Debug)]
 pub enum ErroStorage {
-    Banco(redb::Error),
-    Serializacao(serde_json::Error),
+    Banco(sqlx::Error),
+    Configuracao(String),
+    DadosInvalidos(String),
 }
 
 impl fmt::Display for ErroStorage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ErroStorage::Banco(err) => write!(f, "erro no banco de dados: {err}"),
-            ErroStorage::Serializacao(err) => {
-                write!(f, "erro ao serializar/desserializar convite: {err}")
-            }
+            ErroStorage::Configuracao(msg) => write!(f, "erro de configuração do banco: {msg}"),
+            ErroStorage::DadosInvalidos(msg) => write!(f, "dados inválidos no banco: {msg}"),
         }
     }
 }
@@ -29,107 +34,314 @@ impl Error for ErroStorage {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             ErroStorage::Banco(err) => Some(err),
-            ErroStorage::Serializacao(err) => Some(err),
+            ErroStorage::Configuracao(_) | ErroStorage::DadosInvalidos(_) => None,
         }
     }
 }
 
-macro_rules! converter_erro_redb {
-    ($($tipo:ty),+ $(,)?) => {
-        $(
-            impl From<$tipo> for ErroStorage {
-                fn from(err: $tipo) -> Self {
-                    ErroStorage::Banco(redb::Error::from(err))
-                }
-            }
-        )+
-    };
+impl From<sqlx::Error> for ErroStorage {
+    fn from(err: sqlx::Error) -> Self {
+        ErroStorage::Banco(err)
+    }
 }
 
-converter_erro_redb!(
-    redb::Error,
-    redb::DatabaseError,
-    redb::TransactionError,
-    redb::TableError,
-    redb::CommitError,
-    redb::StorageError,
-);
+#[derive(Debug, Clone)]
+pub struct AtualizacaoConfirmacao {
+    pub status: Status,
+    pub whatsapp: Option<String>,
+    pub email: Option<String>,
+    pub restricao_alimentar: Option<String>,
+    pub mensagem: Option<String>,
+    pub atualizado_em: DateTime<Utc>,
+}
 
-impl From<serde_json::Error> for ErroStorage {
-    fn from(err: serde_json::Error) -> Self {
-        ErroStorage::Serializacao(err)
+#[async_trait]
+pub trait RepositorioConvites: Send + Sync {
+    async fn inserir_se_ausente(&self, convite: &Convite) -> Result<bool, ErroStorage>;
+    async fn criar_lote(&self, nomes: &[String]) -> Result<Vec<Convite>, ErroStorage>;
+    async fn buscar(&self, codigo: &str) -> Result<Option<Convite>, ErroStorage>;
+    async fn atualizar_confirmacao(
+        &self,
+        codigo: &str,
+        dados: &AtualizacaoConfirmacao,
+    ) -> Result<Option<Convite>, ErroStorage>;
+    async fn listar(&self) -> Result<Vec<Convite>, ErroStorage>;
+}
+
+#[derive(sqlx::FromRow)]
+struct ConviteRow {
+    codigo: String,
+    nome: String,
+    status: String,
+    whatsapp: Option<String>,
+    email: Option<String>,
+    restricao_alimentar: Option<String>,
+    mensagem: Option<String>,
+    criado_em: DateTime<Utc>,
+    atualizado_em: DateTime<Utc>,
+}
+
+impl TryFrom<ConviteRow> for Convite {
+    type Error = ErroStorage;
+
+    fn try_from(row: ConviteRow) -> Result<Self, Self::Error> {
+        let status = Status::from_db(&row.status).ok_or_else(|| {
+            ErroStorage::DadosInvalidos(format!("status desconhecido: {}", row.status))
+        })?;
+        Ok(Convite {
+            codigo: row.codigo,
+            nome: row.nome,
+            status,
+            whatsapp: row.whatsapp,
+            email: row.email,
+            restricao_alimentar: row.restricao_alimentar,
+            mensagem: row.mensagem,
+            criado_em: row.criado_em.to_rfc3339(),
+            atualizado_em: row.atualizado_em.to_rfc3339(),
+        })
     }
+}
+
+fn parse_data_utc(valor: &str, campo: &str) -> Result<DateTime<Utc>, ErroStorage> {
+    DateTime::parse_from_rfc3339(valor)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| ErroStorage::DadosInvalidos(format!("data inválida em '{campo}': {e}")))
 }
 
 #[derive(Clone)]
-pub struct Storage {
-    db: Arc<Database>,
+pub struct PostgresStorage {
+    pool: PgPool,
 }
 
-impl Storage {
-    pub fn abrir(caminho: &str) -> Result<Self, ErroStorage> {
-        let db = Database::create(caminho)?;
-        let write_txn = db.begin_write()?;
-        {
-            let _ = write_txn.open_table(CONVITES)?;
-        }
-        write_txn.commit()?;
-        Ok(Self { db: Arc::new(db) })
+impl PostgresStorage {
+    pub async fn conectar(database_url: &str) -> Result<Self, ErroStorage> {
+        let options = PgConnectOptions::from_str(database_url)
+            .map_err(|e| ErroStorage::Configuracao(e.to_string()))?
+            // Desabilita cache de prepared statements para compatibilidade com
+            // o Transaction Pooler do Supabase (Supavisor, porta 6543).
+            .statement_cache_capacity(0);
+
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(options)
+            .await?;
+
+        Ok(Self { pool })
     }
 
-    pub fn inserir(&self, convite: &Convite) -> Result<(), ErroStorage> {
-        let json = serde_json::to_string(convite)?;
-        let write_txn = self.db.begin_write()?;
-        {
-            let mut table = write_txn.open_table(CONVITES)?;
-            table.insert(convite.codigo.as_str(), json.as_str())?;
-        }
-        write_txn.commit()?;
+    pub async fn remover_por_codigo(&self, codigo: &str) -> Result<(), ErroStorage> {
+        sqlx::query("DELETE FROM public.convites WHERE codigo = $1")
+            .bind(codigo)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
+}
 
-    pub fn inserir_se_ausente(&self, convite: &Convite) -> Result<bool, ErroStorage> {
-        let json = serde_json::to_string(convite)?;
-        let write_txn = self.db.begin_write()?;
-        let inseriu = {
-            let mut table = write_txn.open_table(CONVITES)?;
-            match table.entry(convite.codigo.as_str())? {
-                Entry::Occupied(_) => false,
-                Entry::Vacant(entry) => {
-                    entry.insert(json.as_str())?;
-                    true
+#[async_trait]
+impl RepositorioConvites for PostgresStorage {
+    async fn inserir_se_ausente(&self, convite: &Convite) -> Result<bool, ErroStorage> {
+        let criado_em = parse_data_utc(&convite.criado_em, "criado_em")?;
+        let atualizado_em = parse_data_utc(&convite.atualizado_em, "atualizado_em")?;
+
+        let row: Option<(String,)> = sqlx::query_as(
+            "INSERT INTO public.convites \
+             (codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             ON CONFLICT (codigo) DO NOTHING \
+             RETURNING codigo",
+        )
+        .bind(&convite.codigo)
+        .bind(&convite.nome)
+        .bind(convite.status.as_str())
+        .bind(&convite.whatsapp)
+        .bind(&convite.email)
+        .bind(&convite.restricao_alimentar)
+        .bind(&convite.mensagem)
+        .bind(criado_em)
+        .bind(atualizado_em)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.is_some())
+    }
+
+    async fn criar_lote(&self, nomes: &[String]) -> Result<Vec<Convite>, ErroStorage> {
+        let mut tx = self.pool.begin().await?;
+        let agora = Utc::now();
+        let mut criados = Vec::with_capacity(nomes.len());
+
+        for nome in nomes {
+            loop {
+                let codigo_candidato = gerar_codigo();
+                let row: Option<ConviteRow> = sqlx::query_as(
+                    "INSERT INTO public.convites (codigo, nome, status, criado_em, atualizado_em) \
+                     VALUES ($1, $2, 'pendente', $3, $3) \
+                     ON CONFLICT (codigo) DO NOTHING \
+                     RETURNING codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em",
+                )
+                .bind(&codigo_candidato)
+                .bind(nome)
+                .bind(agora)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+                if let Some(row) = row {
+                    criados.push(row.try_into()?);
+                    break;
                 }
             }
-        };
-
-        if inseriu {
-            write_txn.commit()?;
         }
-        Ok(inseriu)
+
+        tx.commit().await?;
+        Ok(criados)
     }
 
-    pub fn buscar(&self, codigo: &str) -> Result<Option<Convite>, ErroStorage> {
-        let read_txn = self.db.begin_read()?;
-        let table = read_txn.open_table(CONVITES)?;
-        let resultado = table.get(codigo)?;
-        match resultado {
-            Some(guard) => {
-                let convite: Convite = serde_json::from_str(guard.value())?;
-                Ok(Some(convite))
+    async fn buscar(&self, codigo: &str) -> Result<Option<Convite>, ErroStorage> {
+        let row: Option<ConviteRow> = sqlx::query_as(
+            "SELECT codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em \
+             FROM public.convites \
+             WHERE codigo = $1",
+        )
+        .bind(codigo)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        row.map(TryInto::try_into).transpose()
+    }
+
+    async fn atualizar_confirmacao(
+        &self,
+        codigo: &str,
+        dados: &AtualizacaoConfirmacao,
+    ) -> Result<Option<Convite>, ErroStorage> {
+        let row: Option<ConviteRow> = sqlx::query_as(
+            "UPDATE public.convites \
+             SET status = $2, whatsapp = $3, email = $4, restricao_alimentar = $5, mensagem = $6, atualizado_em = $7 \
+             WHERE codigo = $1 \
+             RETURNING codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em",
+        )
+        .bind(codigo)
+        .bind(dados.status.as_str())
+        .bind(&dados.whatsapp)
+        .bind(&dados.email)
+        .bind(&dados.restricao_alimentar)
+        .bind(&dados.mensagem)
+        .bind(dados.atualizado_em)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        row.map(TryInto::try_into).transpose()
+    }
+
+    async fn listar(&self) -> Result<Vec<Convite>, ErroStorage> {
+        let rows: Vec<ConviteRow> = sqlx::query_as(
+            "SELECT codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em \
+             FROM public.convites \
+             ORDER BY nome ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter().map(TryInto::try_into).collect()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct MemoryStorage {
+    dados: Arc<RwLock<HashMap<String, Convite>>>,
+}
+
+impl MemoryStorage {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl RepositorioConvites for MemoryStorage {
+    async fn inserir_se_ausente(&self, convite: &Convite) -> Result<bool, ErroStorage> {
+        let mut mapa = self
+            .dados
+            .write()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        if mapa.contains_key(&convite.codigo) {
+            return Ok(false);
+        }
+        mapa.insert(convite.codigo.clone(), convite.clone());
+        Ok(true)
+    }
+
+    async fn criar_lote(&self, nomes: &[String]) -> Result<Vec<Convite>, ErroStorage> {
+        let mut mapa = self
+            .dados
+            .write()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        let agora = Utc::now().to_rfc3339();
+        let mut criados = Vec::with_capacity(nomes.len());
+
+        for nome in nomes {
+            loop {
+                let codigo = gerar_codigo();
+                if mapa.contains_key(&codigo) {
+                    continue;
+                }
+                let convite = Convite {
+                    codigo: codigo.clone(),
+                    nome: nome.clone(),
+                    status: Status::Pendente,
+                    whatsapp: None,
+                    email: None,
+                    restricao_alimentar: None,
+                    mensagem: None,
+                    criado_em: agora.clone(),
+                    atualizado_em: agora.clone(),
+                };
+                mapa.insert(codigo, convite.clone());
+                criados.push(convite);
+                break;
             }
-            None => Ok(None),
         }
+
+        Ok(criados)
     }
 
-    pub fn listar(&self) -> Result<Vec<Convite>, ErroStorage> {
-        let read_txn = self.db.begin_read()?;
-        let table = read_txn.open_table(CONVITES)?;
-        let mut convites = Vec::new();
-        for item in table.iter()? {
-            let (_, valor) = item?;
-            let convite: Convite = serde_json::from_str(valor.value())?;
-            convites.push(convite);
-        }
+    async fn buscar(&self, codigo: &str) -> Result<Option<Convite>, ErroStorage> {
+        let mapa = self
+            .dados
+            .read()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        Ok(mapa.get(codigo).cloned())
+    }
+
+    async fn atualizar_confirmacao(
+        &self,
+        codigo: &str,
+        dados: &AtualizacaoConfirmacao,
+    ) -> Result<Option<Convite>, ErroStorage> {
+        let mut mapa = self
+            .dados
+            .write()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        let Some(convite) = mapa.get_mut(codigo) else {
+            return Ok(None);
+        };
+        convite.status = dados.status;
+        convite.whatsapp = dados.whatsapp.clone();
+        convite.email = dados.email.clone();
+        convite.restricao_alimentar = dados.restricao_alimentar.clone();
+        convite.mensagem = dados.mensagem.clone();
+        convite.atualizado_em = dados.atualizado_em.to_rfc3339();
+        Ok(Some(convite.clone()))
+    }
+
+    async fn listar(&self) -> Result<Vec<Convite>, ErroStorage> {
+        let mapa = self
+            .dados
+            .read()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        let mut convites: Vec<Convite> = mapa.values().cloned().collect();
         convites.sort_by(|a, b| a.nome.cmp(&b.nome));
         Ok(convites)
     }
@@ -138,13 +350,6 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Status;
-
-    fn storage_de_teste() -> (Storage, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let caminho = dir.path().join("teste.redb").to_str().unwrap().to_string();
-        (Storage::abrir(&caminho).unwrap(), dir)
-    }
 
     fn convite_de_teste(codigo: &str, nome: &str) -> Convite {
         Convite {
@@ -160,18 +365,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn inserir_se_ausente_nao_sobrescreve_convite_existente() {
-        let (storage, _dir) = storage_de_teste();
+    #[tokio::test]
+    async fn inserir_se_ausente_nao_sobrescreve_convite_existente() {
+        let storage = MemoryStorage::new();
         let original = convite_de_teste("ABC12345", "Maria Silva");
-        assert!(storage.inserir_se_ausente(&original).unwrap());
+        assert!(storage.inserir_se_ausente(&original).await.unwrap());
 
         let mut colisao = convite_de_teste("ABC12345", "Outra Pessoa");
         colisao.status = Status::Confirmado;
-        assert!(!storage.inserir_se_ausente(&colisao).unwrap());
+        assert!(!storage.inserir_se_ausente(&colisao).await.unwrap());
 
-        let gravado = storage.buscar("ABC12345").unwrap().unwrap();
+        let gravado = storage.buscar("ABC12345").await.unwrap().unwrap();
         assert_eq!(gravado.nome, "Maria Silva");
         assert_eq!(gravado.status, Status::Pendente);
+    }
+
+    #[tokio::test]
+    #[ignore = "requer TEST_DATABASE_URL apontando para Postgres"]
+    async fn postgres_fluxo_completo() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("defina TEST_DATABASE_URL para executar este teste");
+        let storage = PostgresStorage::conectar(&url).await.unwrap();
+        let codigo = format!("TST{}", &gerar_codigo()[..5]);
+        let convite = convite_de_teste(&codigo, "Teste Integracao");
+
+        assert!(storage.inserir_se_ausente(&convite).await.unwrap());
+        let storage_teste = storage.clone();
+        let codigo_teste = codigo.clone();
+        let resultado = tokio::spawn(async move {
+            assert!(!storage_teste.inserir_se_ausente(&convite).await.unwrap());
+
+            let encontrado = storage_teste.buscar(&codigo_teste).await.unwrap().unwrap();
+            assert_eq!(encontrado.nome, "Teste Integracao");
+            assert_eq!(encontrado.status, Status::Pendente);
+
+            let atualizado = storage_teste
+                .atualizar_confirmacao(
+                    &codigo_teste,
+                    &AtualizacaoConfirmacao {
+                        status: Status::Confirmado,
+                        whatsapp: Some("11999998888".to_string()),
+                        email: Some("teste@exemplo.com".to_string()),
+                        restricao_alimentar: None,
+                        mensagem: Some("Confirmado no teste".to_string()),
+                        atualizado_em: Utc::now(),
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(atualizado.status, Status::Confirmado);
+            assert_eq!(atualizado.whatsapp.as_deref(), Some("11999998888"));
+
+            let lista = storage_teste.listar().await.unwrap();
+            assert!(lista.iter().any(|c| c.codigo == codigo_teste));
+        })
+        .await;
+
+        let _ = storage.remover_por_codigo(&codigo).await;
+        if let Err(err) = resultado {
+            std::panic::resume_unwind(err.into_panic());
+        }
     }
 }

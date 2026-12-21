@@ -9,6 +9,25 @@ pub enum Status {
     Recusado,
 }
 
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Pendente => "pendente",
+            Status::Confirmado => "confirmado",
+            Status::Recusado => "recusado",
+        }
+    }
+
+    pub fn from_db(valor: &str) -> Option<Self> {
+        match valor {
+            "pendente" => Some(Status::Pendente),
+            "confirmado" => Some(Status::Confirmado),
+            "recusado" => Some(Status::Recusado),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Convite {
     pub codigo: String,

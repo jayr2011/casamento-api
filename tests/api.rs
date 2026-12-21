@@ -1,18 +1,17 @@
+use std::sync::Arc;
+
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use casamento_api::build_app;
-use casamento_api::storage::Storage;
+use casamento_api::storage::MemoryStorage;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const TOKEN: &str = "token-de-teste";
 
-fn app_de_teste() -> (axum::Router, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let caminho = dir.path().join("teste.redb").to_str().unwrap().to_string();
-
-    let storage = Storage::abrir(&caminho).unwrap();
-    (build_app(storage, TOKEN.to_string()), dir)
+fn app_de_teste() -> axum::Router {
+    let storage = Arc::new(MemoryStorage::new());
+    build_app(storage, TOKEN.to_string())
 }
 
 async fn corpo_json(response: axum::response::Response) -> Value {
@@ -51,7 +50,7 @@ async fn criar_convite(app: &axum::Router, nome: &str) -> Value {
 
 #[tokio::test]
 async fn criar_convites_sem_token_retorna_401() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let request = Request::builder()
         .method("POST")
         .uri("/convites")
@@ -64,7 +63,7 @@ async fn criar_convites_sem_token_retorna_401() {
 
 #[tokio::test]
 async fn criar_convites_retorna_codigos_unicos() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let response = app
         .clone()
         .oneshot(req_admin(
@@ -86,7 +85,7 @@ async fn criar_convites_retorna_codigos_unicos() {
 
 #[tokio::test]
 async fn criar_convites_lista_vazia_retorna_400() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let response = app
         .oneshot(req_admin("POST", "/convites", Some(json!([]))))
         .await
@@ -95,8 +94,31 @@ async fn criar_convites_lista_vazia_retorna_400() {
 }
 
 #[tokio::test]
+async fn criar_convites_com_nome_invalido_no_lote_nao_grava_nenhum() {
+    let app = app_de_teste();
+    let response = app
+        .clone()
+        .oneshot(req_admin(
+            "POST",
+            "/convites",
+            Some(json!([{ "nome": "Maria Silva" }, { "nome": "   " }])),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let lista = app
+        .oneshot(req_admin("GET", "/convites", None))
+        .await
+        .unwrap();
+    assert_eq!(lista.status(), StatusCode::OK);
+    let corpo = corpo_json(lista).await;
+    assert_eq!(corpo.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn convidado_consulta_proprio_convite() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let convite = criar_convite(&app, "Maria Silva").await;
     let codigo = convite["codigo"].as_str().unwrap();
 
@@ -117,7 +139,7 @@ async fn convidado_consulta_proprio_convite() {
 
 #[tokio::test]
 async fn convite_inexistente_retorna_404() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let response = app
         .oneshot(
             Request::builder()
@@ -132,7 +154,7 @@ async fn convite_inexistente_retorna_404() {
 
 #[tokio::test]
 async fn convidado_confirma_presenca_com_dados() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let convite = criar_convite(&app, "Maria Silva").await;
     let codigo = convite["codigo"].as_str().unwrap();
 
@@ -164,7 +186,7 @@ async fn convidado_confirma_presenca_com_dados() {
 
 #[tokio::test]
 async fn convidado_recusa_presenca() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let convite = criar_convite(&app, "João Santos").await;
     let codigo = convite["codigo"].as_str().unwrap();
 
@@ -186,7 +208,7 @@ async fn convidado_recusa_presenca() {
 
 #[tokio::test]
 async fn confirmacao_pode_ser_reeditada() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let convite = criar_convite(&app, "Maria Silva").await;
     let codigo = convite["codigo"].as_str().unwrap();
 
@@ -221,7 +243,7 @@ async fn confirmacao_pode_ser_reeditada() {
 
 #[tokio::test]
 async fn admin_lista_todos_os_convites() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     criar_convite(&app, "Maria Silva").await;
     criar_convite(&app, "João Santos").await;
 
@@ -237,7 +259,7 @@ async fn admin_lista_todos_os_convites() {
 
 #[tokio::test]
 async fn listar_convites_sem_token_retorna_401() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let response = app
         .oneshot(
             Request::builder()
@@ -252,7 +274,7 @@ async fn listar_convites_sem_token_retorna_401() {
 
 #[tokio::test]
 async fn campos_vazios_sao_tratados_como_ausentes() {
-    let (app, _dir) = app_de_teste();
+    let app = app_de_teste();
     let convite = criar_convite(&app, "Maria Silva").await;
     let codigo = convite["codigo"].as_str().unwrap();
 

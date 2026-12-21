@@ -4,20 +4,22 @@ pub mod handlers;
 pub mod model;
 pub mod storage;
 
+use std::sync::Arc;
+
 use axum::Router;
 use axum::routing::{get, put};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
-use crate::storage::Storage;
+use crate::storage::RepositorioConvites;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub storage: Storage,
+    pub storage: Arc<dyn RepositorioConvites>,
     pub admin_token: String,
 }
 
-pub fn build_app(storage: Storage, admin_token: String) -> Router {
+pub fn build_app(storage: Arc<dyn RepositorioConvites>, admin_token: String) -> Router {
     let state = AppState {
         storage,
         admin_token,

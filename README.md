@@ -6,16 +6,19 @@ Cada convite é individual: um convidado, um código único, uma confirmação.
 ## Requisitos
 
 - Rust (no Windows, toolchain `stable-x86_64-pc-windows-gnu` — não requer Visual Studio Build Tools)
+- Banco Postgres no Supabase (projeto `casamento-memejair`)
 
 ## Configuração
 
-Copie `.env.example` para `.env` e defina o token administrativo:
+Copie `.env.example` para `.env`, defina o token administrativo e a connection string do Supabase:
 
-```
+```env
 ADMIN_TOKEN=um-token-seguro
+DATABASE_URL=postgresql://postgres.kteasxmauipqfossqfoq:[SUA-SENHA]@aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=require
 PORT=8080                # opcional, padrão 8080
-DATABASE_PATH=casamento.redb   # opcional, padrão casamento.redb
 ```
+
+Para obter a `DATABASE_URL`, acesse **Supabase Dashboard → `casamento-memejair` → Connect → Connection string** e copie a URL do **Transaction Pooler** (porta `6543`, compatível com IPv4). A aplicação já desabilita o cache de prepared statements (`statement_cache_capacity(0)`) para funcionar corretamente com o Supavisor em modo transaction.
 
 ## Rodando
 
@@ -25,8 +28,17 @@ cargo run
 
 ## Testes
 
+Os testes padrão usam `MemoryStorage` (sem depender do banco remoto):
+
 ```bash
 cargo test
+```
+
+Para executar também o teste de integração opcional contra o Postgres real:
+
+```powershell
+$env:TEST_DATABASE_URL="postgresql://..."
+cargo test -- --ignored
 ```
 
 ## Endpoints
@@ -72,8 +84,12 @@ Cada convite contém: `codigo` (8 caracteres, sem caracteres ambíguos), `nome` 
 definido na criação), `status` (`pendente`/`confirmado`/`recusado`) e os opcionais
 `whatsapp`, `email`, `restricao_alimentar`, `mensagem`, além de `criado_em` e `atualizado_em`.
 
-O banco de dados é embarcado ([redb](https://github.com/cberner/redb), arquivo único,
-transacional) — zero infraestrutura. A camada de storage está isolada em `src/storage.rs`
-para permitir migração futura para sqlx/SQLite se desejado.
+A persistência usa **Supabase Postgres** via `sqlx` (`tls-native-tls`, queries em runtime). A tabela `public.convites` possui:
+- `id` interno (`bigint generated always as identity primary key`, não exposto no JSON);
+- `codigo` com constraint `UNIQUE` (garante geração atômica sem colisões via `ON CONFLICT DO NOTHING`);
+- índice em `nome` para a listagem ordenada;
+- **Row Level Security (RLS) habilitado** sem policies públicas e `REVOKE ALL` para `anon`/`authenticated` — apenas a API Rust acessa a tabela diretamente.
+
+A migration versionada fica em `supabase/migrations/`.
 
 CORS liberado para `http://localhost:3000` e `http://localhost:3001` (frontend Next.js/vinext).

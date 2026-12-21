@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use casamento_api::build_app;
-use casamento_api::storage::Storage;
+use casamento_api::storage::PostgresStorage;
 
 #[tokio::main]
 async fn main() {
@@ -15,15 +17,20 @@ async fn main() {
         eprintln!("ERRO: defina a variável de ambiente ADMIN_TOKEN (veja .env.example)");
         std::process::exit(1);
     });
-    let database_path = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "casamento.redb".into());
-    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
-
-    let storage = Storage::abrir(&database_path).unwrap_or_else(|e| {
-        eprintln!("ERRO ao abrir banco de dados em '{database_path}': {e}");
+    let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        eprintln!("ERRO: defina a variável de ambiente DATABASE_URL (veja .env.example)");
         std::process::exit(1);
     });
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
 
-    let app = build_app(storage, admin_token);
+    let storage = PostgresStorage::conectar(&database_url)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("ERRO ao conectar ao banco de dados Postgres/Supabase: {e}");
+            std::process::exit(1);
+        });
+
+    let app = build_app(Arc::new(storage), admin_token);
     let endereco = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&endereco)
         .await
