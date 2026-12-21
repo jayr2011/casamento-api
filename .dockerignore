@@ -1,0 +1,16 @@
+target
+.git
+.gitignore
+.env
+.env.*
+*.redb
+docs
+.agents
+AGENTS.md
+skills-lock.json
+README.md
+fly.toml
+supabase
+tests
+rust-toolchain.toml
+.cargo

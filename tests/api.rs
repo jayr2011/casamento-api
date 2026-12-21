@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use casamento_api::build_app;
 use casamento_api::storage::MemoryStorage;
+use casamento_api::{build_app, build_app_com_origens, parse_allowed_origins};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -295,4 +295,177 @@ async fn campos_vazios_sao_tratados_como_ausentes() {
     let corpo = corpo_json(response).await;
     assert!(corpo.get("whatsapp").is_none() || corpo["whatsapp"].is_null());
     assert!(corpo.get("mensagem").is_none() || corpo["mensagem"].is_null());
+}
+
+#[test]
+fn parse_allowed_origins_aceita_lista_e_ignora_espacos() {
+    let origens = parse_allowed_origins(
+        " https://jairmeme.com.br , , https://www.jairmeme.com.br , http://localhost:3000 ",
+    )
+    .unwrap();
+    assert_eq!(origens.len(), 3);
+    assert_eq!(origens[0], "https://jairmeme.com.br");
+    assert_eq!(origens[1], "https://www.jairmeme.com.br");
+    assert_eq!(origens[2], "http://localhost:3000");
+}
+
+#[test]
+fn parse_allowed_origins_rejeita_valores_invalidos() {
+    for invalida in [
+        "",
+        "   ,  ",
+        "*",
+        "https://jairmeme.com.br/",
+        "jairmeme.com.br",
+        "ftp://jairmeme.com.br",
+        "https://",
+        "https://user@jairmeme.com.br",
+        "https://jairmeme.com.br/rsvp",
+        "https://jairmeme.com.br?a=1",
+        "https://jairmeme.com.br#topo",
+        "https://JAIRMEME.COM.BR",
+    ] {
+        assert!(
+            parse_allowed_origins(invalida).is_err(),
+            "deveria rejeitar '{invalida}'"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cors_padrao_libera_localhost_e_bloqueia_outras_origens() {
+    let app = app_de_teste();
+
+    for origem in ["http://localhost:3000", "http://localhost:3001"] {
+        let resposta = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .header("origin", origem)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resposta.status(), StatusCode::OK);
+        assert_eq!(
+            resposta.headers().get("access-control-allow-origin").unwrap(),
+            origem
+        );
+    }
+
+    let bloqueado = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .header("origin", "https://jairmeme.com.br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        bloqueado
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn cors_permite_origens_configuradas_e_autoriza_headers_explicitos() {
+    let storage = Arc::new(MemoryStorage::new());
+    let origens =
+        parse_allowed_origins("https://jairmeme.com.br,https://www.jairmeme.com.br").unwrap();
+    let app = build_app_com_origens(storage, TOKEN.to_string(), origens);
+
+    let preflight_admin = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/convites")
+                .header("origin", "https://jairmeme.com.br")
+                .header("access-control-request-method", "POST")
+                .header("access-control-request-headers", "authorization, content-type")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        preflight_admin
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "https://jairmeme.com.br"
+    );
+    let headers_permitidos = preflight_admin
+        .headers()
+        .get("access-control-allow-headers")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert_ne!(headers_permitidos, "*");
+    assert!(headers_permitidos.contains("authorization"));
+    assert!(headers_permitidos.contains("content-type"));
+
+    let preflight_www = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/health")
+                .header("origin", "https://www.jairmeme.com.br")
+                .header("access-control-request-method", "GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        preflight_www
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "https://www.jairmeme.com.br"
+    );
+
+    let get_real = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .header("origin", "https://jairmeme.com.br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_real.status(), StatusCode::OK);
+    assert_eq!(
+        get_real.headers().get("access-control-allow-origin").unwrap(),
+        "https://jairmeme.com.br"
+    );
+
+    let bloqueado = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/health")
+                .header("origin", "https://outro-site.com")
+                .header("access-control-request-method", "GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        bloqueado
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
 }

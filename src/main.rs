@@ -1,7 +1,34 @@
 use std::sync::Arc;
 
-use casamento_api::build_app;
+use axum::http::HeaderValue;
 use casamento_api::storage::PostgresStorage;
+use casamento_api::{DEFAULT_ALLOWED_ORIGINS, build_app_com_origens, parse_allowed_origins};
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("falha ao instalar handler de Ctrl+C");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("falha ao instalar handler de SIGTERM")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    tracing::info!("sinal de encerramento recebido, finalizando servidor...");
+}
 
 #[tokio::main]
 async fn main() {
@@ -23,6 +50,21 @@ async fn main() {
     });
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
 
+    let allowed_origins = match std::env::var("ALLOWED_ORIGINS") {
+        Ok(raw) => parse_allowed_origins(&raw).unwrap_or_else(|e| {
+            eprintln!("ERRO: {e}");
+            std::process::exit(1);
+        }),
+        Err(std::env::VarError::NotPresent) => DEFAULT_ALLOWED_ORIGINS
+            .iter()
+            .map(|origem| HeaderValue::from_static(origem))
+            .collect(),
+        Err(e) => {
+            eprintln!("ERRO ao ler ALLOWED_ORIGINS: {e}");
+            std::process::exit(1);
+        }
+    };
+
     let storage = PostgresStorage::conectar(&database_url)
         .await
         .unwrap_or_else(|e| {
@@ -30,7 +72,13 @@ async fn main() {
             std::process::exit(1);
         });
 
-    let app = build_app(Arc::new(storage), admin_token);
+    let origens_log: Vec<&str> = allowed_origins
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    tracing::info!(origens = ?origens_log, "origens CORS carregadas");
+
+    let app = build_app_com_origens(Arc::new(storage.clone()), admin_token, allowed_origins);
     let endereco = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&endereco)
         .await
@@ -39,6 +87,11 @@ async fn main() {
             std::process::exit(1);
         });
 
-    tracing::info!("servidor ouvindo em http://localhost:{port}");
-    axum::serve(listener, app).await.expect("servidor falhou");
+    tracing::info!("servidor ouvindo em http://{endereco}");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("servidor falhou");
+
+    storage.fechar().await;
 }

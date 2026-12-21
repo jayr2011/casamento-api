@@ -137,6 +137,10 @@ impl PostgresStorage {
             .await?;
         Ok(())
     }
+
+    pub async fn fechar(&self) {
+        self.pool.close().await;
+    }
 }
 
 #[async_trait]
