@@ -48,10 +48,10 @@ impl From<sqlx::Error> for ErroStorage {
 #[derive(Debug, Clone)]
 pub struct AtualizacaoConfirmacao {
     pub status: Status,
-    pub whatsapp: Option<String>,
-    pub email: Option<String>,
-    pub restricao_alimentar: Option<String>,
-    pub mensagem: Option<String>,
+    pub whatsapp: Option<Option<String>>,
+    pub email: Option<Option<String>>,
+    pub restricao_alimentar: Option<Option<String>>,
+    pub mensagem: Option<Option<String>>,
     pub atualizado_em: DateTime<Utc>,
 }
 
@@ -222,16 +222,25 @@ impl RepositorioConvites for PostgresStorage {
     ) -> Result<Option<Convite>, ErroStorage> {
         let row: Option<ConviteRow> = sqlx::query_as(
             "UPDATE public.convites \
-             SET status = $2, whatsapp = $3, email = $4, restricao_alimentar = $5, mensagem = $6, atualizado_em = $7 \
+             SET status = $2, \
+                 whatsapp = CASE WHEN $3 THEN $4 ELSE whatsapp END, \
+                 email = CASE WHEN $5 THEN $6 ELSE email END, \
+                 restricao_alimentar = CASE WHEN $7 THEN $8 ELSE restricao_alimentar END, \
+                 mensagem = CASE WHEN $9 THEN $10 ELSE mensagem END, \
+                 atualizado_em = $11 \
              WHERE codigo = $1 \
              RETURNING codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em",
         )
         .bind(codigo)
         .bind(dados.status.as_str())
-        .bind(&dados.whatsapp)
-        .bind(&dados.email)
-        .bind(&dados.restricao_alimentar)
-        .bind(&dados.mensagem)
+        .bind(dados.whatsapp.is_some())
+        .bind(dados.whatsapp.clone().flatten())
+        .bind(dados.email.is_some())
+        .bind(dados.email.clone().flatten())
+        .bind(dados.restricao_alimentar.is_some())
+        .bind(dados.restricao_alimentar.clone().flatten())
+        .bind(dados.mensagem.is_some())
+        .bind(dados.mensagem.clone().flatten())
         .bind(dados.atualizado_em)
         .fetch_optional(&self.pool)
         .await?;
@@ -332,10 +341,18 @@ impl RepositorioConvites for MemoryStorage {
             return Ok(None);
         };
         convite.status = dados.status;
-        convite.whatsapp = dados.whatsapp.clone();
-        convite.email = dados.email.clone();
-        convite.restricao_alimentar = dados.restricao_alimentar.clone();
-        convite.mensagem = dados.mensagem.clone();
+        if let Some(valor) = &dados.whatsapp {
+            convite.whatsapp = valor.clone();
+        }
+        if let Some(valor) = &dados.email {
+            convite.email = valor.clone();
+        }
+        if let Some(valor) = &dados.restricao_alimentar {
+            convite.restricao_alimentar = valor.clone();
+        }
+        if let Some(valor) = &dados.mensagem {
+            convite.mensagem = valor.clone();
+        }
         convite.atualizado_em = dados.atualizado_em.to_rfc3339();
         Ok(Some(convite.clone()))
     }
@@ -408,10 +425,10 @@ mod tests {
                     &codigo_teste,
                     &AtualizacaoConfirmacao {
                         status: Status::Confirmado,
-                        whatsapp: Some("11999998888".to_string()),
-                        email: Some("teste@exemplo.com".to_string()),
+                        whatsapp: Some(Some("11999998888".to_string())),
+                        email: Some(Some("teste@exemplo.com".to_string())),
                         restricao_alimentar: None,
-                        mensagem: Some("Confirmado no teste".to_string()),
+                        mensagem: Some(Some("Confirmado no teste".to_string())),
                         atualizado_em: Utc::now(),
                     },
                 )
@@ -420,6 +437,25 @@ mod tests {
                 .unwrap();
             assert_eq!(atualizado.status, Status::Confirmado);
             assert_eq!(atualizado.whatsapp.as_deref(), Some("11999998888"));
+
+            let preservado = storage_teste
+                .atualizar_confirmacao(
+                    &codigo_teste,
+                    &AtualizacaoConfirmacao {
+                        status: Status::Confirmado,
+                        whatsapp: None,
+                        email: Some(None),
+                        restricao_alimentar: None,
+                        mensagem: None,
+                        atualizado_em: Utc::now(),
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(preservado.whatsapp.as_deref(), Some("11999998888"));
+            assert_eq!(preservado.email, None);
+            assert_eq!(preservado.mensagem.as_deref(), Some("Confirmado no teste"));
 
             let lista = storage_teste.listar().await.unwrap();
             assert!(lista.iter().any(|c| c.codigo == codigo_teste));

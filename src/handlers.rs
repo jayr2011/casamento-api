@@ -7,7 +7,9 @@ use chrono::Utc;
 
 use crate::AppState;
 use crate::erro::ApiError;
-use crate::model::{Confirmacao, Convite, NovoConvite, Status, normalizar_texto};
+use crate::model::{
+    Confirmacao, Convite, ConvitePublico, NovoConvite, Status, normalizar_campo_opcional,
+};
 use crate::storage::AtualizacaoConfirmacao;
 
 pub struct AdminAuth;
@@ -40,30 +42,30 @@ pub async fn health() -> &'static str {
 pub async fn obter_convite(
     State(state): State<AppState>,
     Path(codigo): Path<String>,
-) -> Result<Json<Convite>, ApiError> {
+) -> Result<Json<ConvitePublico>, ApiError> {
     let convite = state
         .storage
         .buscar(&codigo)
         .await?
         .ok_or(ApiError::NaoEncontrado)?;
-    Ok(Json(convite))
+    Ok(Json(convite.into()))
 }
 
 pub async fn confirmar_presenca(
     State(state): State<AppState>,
     Path(codigo): Path<String>,
     Json(body): Json<Confirmacao>,
-) -> Result<Json<Convite>, ApiError> {
+) -> Result<Json<ConvitePublico>, ApiError> {
     let dados = AtualizacaoConfirmacao {
         status: if body.confirmado {
             Status::Confirmado
         } else {
             Status::Recusado
         },
-        whatsapp: normalizar_texto(body.whatsapp),
-        email: normalizar_texto(body.email),
-        restricao_alimentar: normalizar_texto(body.restricao_alimentar),
-        mensagem: normalizar_texto(body.mensagem),
+        whatsapp: normalizar_campo_opcional(body.whatsapp),
+        email: normalizar_campo_opcional(body.email),
+        restricao_alimentar: normalizar_campo_opcional(body.restricao_alimentar),
+        mensagem: normalizar_campo_opcional(body.mensagem),
         atualizado_em: Utc::now(),
     };
 
@@ -72,7 +74,7 @@ pub async fn confirmar_presenca(
         .atualizar_confirmacao(&codigo, &dados)
         .await?
         .ok_or(ApiError::NaoEncontrado)?;
-    Ok(Json(convite))
+    Ok(Json(convite.into()))
 }
 
 pub async fn criar_convites(

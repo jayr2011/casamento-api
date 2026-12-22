@@ -33,6 +33,43 @@ fn req_admin(method: &str, uri: &str, body: Option<Value>) -> Request<Body> {
     }
 }
 
+const CAMPOS_PESSOAIS: [&str; 4] = ["whatsapp", "email", "restricao_alimentar", "mensagem"];
+
+fn req_confirmacao(codigo: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method("PUT")
+        .uri(format!("/convites/{codigo}/confirmacao"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn assert_sem_campos_pessoais(corpo: &Value) {
+    for campo in CAMPOS_PESSOAIS {
+        assert!(
+            corpo.get(campo).is_none(),
+            "resposta pública não deve conter '{campo}'"
+        );
+    }
+}
+
+async fn convite_no_admin(app: &axum::Router, codigo: &str) -> Value {
+    let response = app
+        .clone()
+        .oneshot(req_admin("GET", "/convites", None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    corpo
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["codigo"] == codigo)
+        .unwrap()
+        .clone()
+}
+
 async fn criar_convite(app: &axum::Router, nome: &str) -> Value {
     let response = app
         .clone()
@@ -166,22 +203,94 @@ async fn convidado_confirma_presenca_com_dados() {
         "mensagem": "Mal posso esperar!"
     });
     let response = app
+        .clone()
+        .oneshot(req_confirmacao(codigo, confirmacao))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    assert_eq!(corpo["status"], "confirmado");
+    assert_sem_campos_pessoais(&corpo);
+
+    let admin = convite_no_admin(&app, codigo).await;
+    assert_eq!(admin["whatsapp"], "11999998888");
+    assert_eq!(admin["email"], "maria@exemplo.com");
+    assert_eq!(admin["restricao_alimentar"], "vegetariana");
+    assert_eq!(admin["mensagem"], "Mal posso esperar!");
+}
+
+#[tokio::test]
+async fn consulta_publica_nao_expoe_campos_pessoais() {
+    let app = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    app.clone()
+        .oneshot(req_confirmacao(
+            codigo,
+            json!({
+                "confirmado": true,
+                "whatsapp": "11999998888",
+                "email": "maria@exemplo.com",
+                "restricao_alimentar": "vegetariana",
+                "mensagem": "Mal posso esperar!"
+            }),
+        ))
+        .await
+        .unwrap();
+
+    let response = app
         .oneshot(
             Request::builder()
-                .method("PUT")
-                .uri(format!("/convites/{codigo}/confirmacao"))
-                .header("content-type", "application/json")
-                .body(Body::from(confirmacao.to_string()))
+                .uri(format!("/convites/{codigo}"))
+                .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let corpo = corpo_json(response).await;
+    assert_eq!(corpo["nome"], "Maria Silva");
     assert_eq!(corpo["status"], "confirmado");
-    assert_eq!(corpo["whatsapp"], "11999998888");
-    assert_eq!(corpo["restricao_alimentar"], "vegetariana");
-    assert_eq!(corpo["mensagem"], "Mal posso esperar!");
+    assert_sem_campos_pessoais(&corpo);
+}
+
+#[tokio::test]
+async fn confirmacao_apenas_com_status_preserva_dados_salvos() {
+    let app = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    app.clone()
+        .oneshot(req_confirmacao(
+            codigo,
+            json!({
+                "confirmado": false,
+                "whatsapp": "11999998888",
+                "email": "maria@exemplo.com",
+                "restricao_alimentar": "vegetariana",
+                "mensagem": "Mal posso esperar!"
+            }),
+        ))
+        .await
+        .unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(req_confirmacao(codigo, json!({ "confirmado": true })))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let corpo = corpo_json(response).await;
+    assert_eq!(corpo["status"], "confirmado");
+    assert_sem_campos_pessoais(&corpo);
+
+    let admin = convite_no_admin(&app, codigo).await;
+    assert_eq!(admin["status"], "confirmado");
+    assert_eq!(admin["whatsapp"], "11999998888");
+    assert_eq!(admin["email"], "maria@exemplo.com");
+    assert_eq!(admin["restricao_alimentar"], "vegetariana");
+    assert_eq!(admin["mensagem"], "Mal posso esperar!");
 }
 
 #[tokio::test]
@@ -273,28 +382,65 @@ async fn listar_convites_sem_token_retorna_401() {
 }
 
 #[tokio::test]
-async fn campos_vazios_sao_tratados_como_ausentes() {
+async fn campos_vazios_ou_nulos_limpam_dados_salvos() {
     let app = app_de_teste();
     let convite = criar_convite(&app, "Maria Silva").await;
     let codigo = convite["codigo"].as_str().unwrap();
 
+    app.clone()
+        .oneshot(req_confirmacao(
+            codigo,
+            json!({
+                "confirmado": true,
+                "whatsapp": "11999998888",
+                "email": "maria@exemplo.com",
+                "restricao_alimentar": "vegetariana",
+                "mensagem": "Mal posso esperar!"
+            }),
+        ))
+        .await
+        .unwrap();
+
     let response = app
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri(format!("/convites/{codigo}/confirmacao"))
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({ "confirmado": true, "whatsapp": "   ", "mensagem": "" }).to_string(),
-                ))
-                .unwrap(),
-        )
+        .clone()
+        .oneshot(req_confirmacao(
+            codigo,
+            json!({
+                "confirmado": true,
+                "whatsapp": "   ",
+                "mensagem": "",
+                "email": null
+            }),
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let corpo = corpo_json(response).await;
-    assert!(corpo.get("whatsapp").is_none() || corpo["whatsapp"].is_null());
-    assert!(corpo.get("mensagem").is_none() || corpo["mensagem"].is_null());
+    assert_sem_campos_pessoais(&corpo);
+
+    let admin = convite_no_admin(&app, codigo).await;
+    assert!(admin.get("whatsapp").is_none());
+    assert!(admin.get("mensagem").is_none());
+    assert!(admin.get("email").is_none());
+    assert_eq!(admin["restricao_alimentar"], "vegetariana");
+}
+
+#[tokio::test]
+async fn admin_continua_recebendo_campos_pessoais_na_listagem() {
+    let app = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    app.clone()
+        .oneshot(req_confirmacao(
+            codigo,
+            json!({ "confirmado": true, "whatsapp": "11999998888" }),
+        ))
+        .await
+        .unwrap();
+
+    let admin = convite_no_admin(&app, codigo).await;
+    assert_eq!(admin["whatsapp"], "11999998888");
 }
 
 #[test]

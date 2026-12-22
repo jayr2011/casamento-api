@@ -48,8 +48,8 @@ cargo test -- --ignored
 
 | Método | Rota | Descrição |
 |---|---|---|
-| `GET` | `/convites/{codigo}` | Retorna o convite: nome, status e dados preenchidos |
-| `PUT` | `/convites/{codigo}/confirmacao` | Confirma ou recusa presença (reeditável) |
+| `GET` | `/convites/{codigo}` | Retorna apenas os dados públicos do convite: código, nome, status, `criado_em` e `atualizado_em` |
+| `PUT` | `/convites/{codigo}/confirmacao` | Confirma ou recusa presença (reeditável); resposta também minimizada |
 
 Body da confirmação:
 
@@ -64,7 +64,11 @@ Body da confirmação:
 ```
 
 Somente `confirmado` é obrigatório. `confirmado: true` grava status `confirmado`,
-`false` grava `recusado`. Campos vazios são ignorados.
+`false` grava `recusado`. Os campos opcionais seguem semântica de atualização parcial:
+omitidos preservam o valor já salvo, texto preenchido atualiza e `null` ou texto
+vazio limpa o campo. Por minimização de dados, as rotas públicas nunca expõem
+`whatsapp`, `email`, `restricao_alimentar` ou `mensagem` — esses campos aparecem
+apenas nas respostas administrativas.
 
 ### Administrativos (header `Authorization: Bearer <ADMIN_TOKEN>`)
 
