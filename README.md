@@ -48,27 +48,19 @@ cargo test -- --ignored
 
 | Método | Rota | Descrição |
 |---|---|---|
-| `GET` | `/convites/{codigo}` | Retorna apenas os dados públicos do convite: código, nome, status, `criado_em` e `atualizado_em` |
-| `PUT` | `/convites/{codigo}/confirmacao` | Confirma ou recusa presença (reeditável); resposta também minimizada |
+| `GET` | `/convites/{codigo}` | Retorna o convite: código, nome, status, `criado_em` e `atualizado_em` |
+| `PUT` | `/convites/{codigo}/confirmacao` | Confirma ou recusa presença (reeditável) |
 
 Body da confirmação:
 
 ```json
 {
-  "confirmado": true,
-  "whatsapp": "11999998888",
-  "email": "convidado@exemplo.com",
-  "restricao_alimentar": "vegetariano",
-  "mensagem": "Opcional"
+  "confirmado": true
 }
 ```
 
-Somente `confirmado` é obrigatório. `confirmado: true` grava status `confirmado`,
-`false` grava `recusado`. Os campos opcionais seguem semântica de atualização parcial:
-omitidos preservam o valor já salvo, texto preenchido atualiza e `null` ou texto
-vazio limpa o campo. Por minimização de dados, as rotas públicas nunca expõem
-`whatsapp`, `email`, `restricao_alimentar` ou `mensagem` — esses campos aparecem
-apenas nas respostas administrativas.
+`confirmado` é o único campo do body: `true` grava status `confirmado`,
+`false` grava `recusado`. Campos desconhecidos no JSON são ignorados.
 
 ### Administrativos (header `Authorization: Bearer <ADMIN_TOKEN>`)
 
@@ -85,9 +77,11 @@ apenas nas respostas administrativas.
 
 ## Modelo de dados
 
-Cada convite contém: `codigo` (8 caracteres, sem caracteres ambíguos), `nome` (fixo,
-definido na criação), `status` (`pendente`/`confirmado`/`recusado`) e os opcionais
-`whatsapp`, `email`, `restricao_alimentar`, `mensagem`, além de `criado_em` e `atualizado_em`.
+Cada convite contém apenas: `codigo` (8 caracteres, sem caracteres ambíguos), `nome` (fixo,
+definido na criação), `status` (`pendente`/`confirmado`/`recusado`), `criado_em` e `atualizado_em`.
+Nenhum dado pessoal adicional é armazenado — os campos opcionais `whatsapp`, `email`,
+`restricao_alimentar` e `mensagem` foram removidos do schema em 2026-12-22 por
+minimização de dados (ver `docs/2026-12-22-remocao-campos-opcionais.md`).
 
 A persistência usa **Supabase Postgres** via `sqlx` (`tls-native-tls`, queries em runtime). A tabela `public.convites` possui:
 - `id` interno (`bigint generated always as identity primary key`, não exposto no JSON);

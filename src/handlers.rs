@@ -3,14 +3,10 @@ use axum::extract::FromRequestParts;
 use axum::extract::{Path, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
-use chrono::Utc;
 
 use crate::AppState;
 use crate::erro::ApiError;
-use crate::model::{
-    Confirmacao, Convite, ConvitePublico, NovoConvite, Status, normalizar_campo_opcional,
-};
-use crate::storage::AtualizacaoConfirmacao;
+use crate::model::{Confirmacao, Convite, NovoConvite, Status};
 
 pub struct AdminAuth;
 
@@ -42,39 +38,32 @@ pub async fn health() -> &'static str {
 pub async fn obter_convite(
     State(state): State<AppState>,
     Path(codigo): Path<String>,
-) -> Result<Json<ConvitePublico>, ApiError> {
+) -> Result<Json<Convite>, ApiError> {
     let convite = state
         .storage
         .buscar(&codigo)
         .await?
         .ok_or(ApiError::NaoEncontrado)?;
-    Ok(Json(convite.into()))
+    Ok(Json(convite))
 }
 
 pub async fn confirmar_presenca(
     State(state): State<AppState>,
     Path(codigo): Path<String>,
     Json(body): Json<Confirmacao>,
-) -> Result<Json<ConvitePublico>, ApiError> {
-    let dados = AtualizacaoConfirmacao {
-        status: if body.confirmado {
-            Status::Confirmado
-        } else {
-            Status::Recusado
-        },
-        whatsapp: normalizar_campo_opcional(body.whatsapp),
-        email: normalizar_campo_opcional(body.email),
-        restricao_alimentar: normalizar_campo_opcional(body.restricao_alimentar),
-        mensagem: normalizar_campo_opcional(body.mensagem),
-        atualizado_em: Utc::now(),
+) -> Result<Json<Convite>, ApiError> {
+    let status = if body.confirmado {
+        Status::Confirmado
+    } else {
+        Status::Recusado
     };
 
     let convite = state
         .storage
-        .atualizar_confirmacao(&codigo, &dados)
+        .atualizar_confirmacao(&codigo, status)
         .await?
         .ok_or(ApiError::NaoEncontrado)?;
-    Ok(Json(convite.into()))
+    Ok(Json(convite))
 }
 
 pub async fn criar_convites(

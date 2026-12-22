@@ -45,16 +45,6 @@ impl From<sqlx::Error> for ErroStorage {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct AtualizacaoConfirmacao {
-    pub status: Status,
-    pub whatsapp: Option<Option<String>>,
-    pub email: Option<Option<String>>,
-    pub restricao_alimentar: Option<Option<String>>,
-    pub mensagem: Option<Option<String>>,
-    pub atualizado_em: DateTime<Utc>,
-}
-
 #[async_trait]
 pub trait RepositorioConvites: Send + Sync {
     async fn inserir_se_ausente(&self, convite: &Convite) -> Result<bool, ErroStorage>;
@@ -63,7 +53,7 @@ pub trait RepositorioConvites: Send + Sync {
     async fn atualizar_confirmacao(
         &self,
         codigo: &str,
-        dados: &AtualizacaoConfirmacao,
+        status: Status,
     ) -> Result<Option<Convite>, ErroStorage>;
     async fn listar(&self) -> Result<Vec<Convite>, ErroStorage>;
 }
@@ -73,10 +63,6 @@ struct ConviteRow {
     codigo: String,
     nome: String,
     status: String,
-    whatsapp: Option<String>,
-    email: Option<String>,
-    restricao_alimentar: Option<String>,
-    mensagem: Option<String>,
     criado_em: DateTime<Utc>,
     atualizado_em: DateTime<Utc>,
 }
@@ -92,10 +78,6 @@ impl TryFrom<ConviteRow> for Convite {
             codigo: row.codigo,
             nome: row.nome,
             status,
-            whatsapp: row.whatsapp,
-            email: row.email,
-            restricao_alimentar: row.restricao_alimentar,
-            mensagem: row.mensagem,
             criado_em: row.criado_em.to_rfc3339(),
             atualizado_em: row.atualizado_em.to_rfc3339(),
         })
@@ -151,18 +133,14 @@ impl RepositorioConvites for PostgresStorage {
 
         let row: Option<(String,)> = sqlx::query_as(
             "INSERT INTO public.convites \
-             (codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             (codigo, nome, status, criado_em, atualizado_em) \
+             VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (codigo) DO NOTHING \
              RETURNING codigo",
         )
         .bind(&convite.codigo)
         .bind(&convite.nome)
         .bind(convite.status.as_str())
-        .bind(&convite.whatsapp)
-        .bind(&convite.email)
-        .bind(&convite.restricao_alimentar)
-        .bind(&convite.mensagem)
         .bind(criado_em)
         .bind(atualizado_em)
         .fetch_optional(&self.pool)
@@ -183,7 +161,7 @@ impl RepositorioConvites for PostgresStorage {
                     "INSERT INTO public.convites (codigo, nome, status, criado_em, atualizado_em) \
                      VALUES ($1, $2, 'pendente', $3, $3) \
                      ON CONFLICT (codigo) DO NOTHING \
-                     RETURNING codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em",
+                     RETURNING codigo, nome, status, criado_em, atualizado_em",
                 )
                 .bind(&codigo_candidato)
                 .bind(nome)
@@ -204,7 +182,7 @@ impl RepositorioConvites for PostgresStorage {
 
     async fn buscar(&self, codigo: &str) -> Result<Option<Convite>, ErroStorage> {
         let row: Option<ConviteRow> = sqlx::query_as(
-            "SELECT codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em \
+            "SELECT codigo, nome, status, criado_em, atualizado_em \
              FROM public.convites \
              WHERE codigo = $1",
         )
@@ -218,30 +196,17 @@ impl RepositorioConvites for PostgresStorage {
     async fn atualizar_confirmacao(
         &self,
         codigo: &str,
-        dados: &AtualizacaoConfirmacao,
+        status: Status,
     ) -> Result<Option<Convite>, ErroStorage> {
         let row: Option<ConviteRow> = sqlx::query_as(
             "UPDATE public.convites \
-             SET status = $2, \
-                 whatsapp = CASE WHEN $3 THEN $4 ELSE whatsapp END, \
-                 email = CASE WHEN $5 THEN $6 ELSE email END, \
-                 restricao_alimentar = CASE WHEN $7 THEN $8 ELSE restricao_alimentar END, \
-                 mensagem = CASE WHEN $9 THEN $10 ELSE mensagem END, \
-                 atualizado_em = $11 \
+             SET status = $2, atualizado_em = $3 \
              WHERE codigo = $1 \
-             RETURNING codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em",
+             RETURNING codigo, nome, status, criado_em, atualizado_em",
         )
         .bind(codigo)
-        .bind(dados.status.as_str())
-        .bind(dados.whatsapp.is_some())
-        .bind(dados.whatsapp.clone().flatten())
-        .bind(dados.email.is_some())
-        .bind(dados.email.clone().flatten())
-        .bind(dados.restricao_alimentar.is_some())
-        .bind(dados.restricao_alimentar.clone().flatten())
-        .bind(dados.mensagem.is_some())
-        .bind(dados.mensagem.clone().flatten())
-        .bind(dados.atualizado_em)
+        .bind(status.as_str())
+        .bind(Utc::now())
         .fetch_optional(&self.pool)
         .await?;
 
@@ -250,7 +215,7 @@ impl RepositorioConvites for PostgresStorage {
 
     async fn listar(&self) -> Result<Vec<Convite>, ErroStorage> {
         let rows: Vec<ConviteRow> = sqlx::query_as(
-            "SELECT codigo, nome, status, whatsapp, email, restricao_alimentar, mensagem, criado_em, atualizado_em \
+            "SELECT codigo, nome, status, criado_em, atualizado_em \
              FROM public.convites \
              ORDER BY nome ASC",
         )
@@ -304,10 +269,6 @@ impl RepositorioConvites for MemoryStorage {
                     codigo: codigo.clone(),
                     nome: nome.clone(),
                     status: Status::Pendente,
-                    whatsapp: None,
-                    email: None,
-                    restricao_alimentar: None,
-                    mensagem: None,
                     criado_em: agora.clone(),
                     atualizado_em: agora.clone(),
                 };
@@ -331,7 +292,7 @@ impl RepositorioConvites for MemoryStorage {
     async fn atualizar_confirmacao(
         &self,
         codigo: &str,
-        dados: &AtualizacaoConfirmacao,
+        status: Status,
     ) -> Result<Option<Convite>, ErroStorage> {
         let mut mapa = self
             .dados
@@ -340,20 +301,8 @@ impl RepositorioConvites for MemoryStorage {
         let Some(convite) = mapa.get_mut(codigo) else {
             return Ok(None);
         };
-        convite.status = dados.status;
-        if let Some(valor) = &dados.whatsapp {
-            convite.whatsapp = valor.clone();
-        }
-        if let Some(valor) = &dados.email {
-            convite.email = valor.clone();
-        }
-        if let Some(valor) = &dados.restricao_alimentar {
-            convite.restricao_alimentar = valor.clone();
-        }
-        if let Some(valor) = &dados.mensagem {
-            convite.mensagem = valor.clone();
-        }
-        convite.atualizado_em = dados.atualizado_em.to_rfc3339();
+        convite.status = status;
+        convite.atualizado_em = Utc::now().to_rfc3339();
         Ok(Some(convite.clone()))
     }
 
@@ -377,10 +326,6 @@ mod tests {
             codigo: codigo.to_string(),
             nome: nome.to_string(),
             status: Status::Pendente,
-            whatsapp: None,
-            email: None,
-            restricao_alimentar: None,
-            mensagem: None,
             criado_em: "2026-12-17T00:00:00Z".to_string(),
             atualizado_em: "2026-12-17T00:00:00Z".to_string(),
         }
@@ -421,41 +366,12 @@ mod tests {
             assert_eq!(encontrado.status, Status::Pendente);
 
             let atualizado = storage_teste
-                .atualizar_confirmacao(
-                    &codigo_teste,
-                    &AtualizacaoConfirmacao {
-                        status: Status::Confirmado,
-                        whatsapp: Some(Some("11999998888".to_string())),
-                        email: Some(Some("teste@exemplo.com".to_string())),
-                        restricao_alimentar: None,
-                        mensagem: Some(Some("Confirmado no teste".to_string())),
-                        atualizado_em: Utc::now(),
-                    },
-                )
+                .atualizar_confirmacao(&codigo_teste, Status::Confirmado)
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(atualizado.status, Status::Confirmado);
-            assert_eq!(atualizado.whatsapp.as_deref(), Some("11999998888"));
-
-            let preservado = storage_teste
-                .atualizar_confirmacao(
-                    &codigo_teste,
-                    &AtualizacaoConfirmacao {
-                        status: Status::Confirmado,
-                        whatsapp: None,
-                        email: Some(None),
-                        restricao_alimentar: None,
-                        mensagem: None,
-                        atualizado_em: Utc::now(),
-                    },
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(preservado.whatsapp.as_deref(), Some("11999998888"));
-            assert_eq!(preservado.email, None);
-            assert_eq!(preservado.mensagem.as_deref(), Some("Confirmado no teste"));
+            assert_ne!(atualizado.atualizado_em, atualizado.criado_em);
 
             let lista = storage_teste.listar().await.unwrap();
             assert!(lista.iter().any(|c| c.codigo == codigo_teste));
