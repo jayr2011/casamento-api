@@ -8,7 +8,7 @@ kill_timeout = "10s"
 
 [env]
   PORT = "8080"
-  ALLOWED_ORIGINS = "https://jairmeme.com.br,https://www.jairmeme.com.br"
+  ALLOWED_ORIGINS = "https://jairmeme.com.br,https://www.jairmeme.com.br,http://localhost:3000,http://localhost:3001"
 
 [http_service]
   internal_port = 8080
