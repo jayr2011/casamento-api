@@ -68,6 +68,7 @@ Body da confirmação:
 |---|---|---|
 | `POST` | `/convites` | Cria convites em lote: `[{ "nome": "Maria Silva" }]` → retorna os códigos gerados |
 | `GET` | `/convites` | Lista todos os convites com status |
+| `DELETE` | `/convites/{codigo}` | Exclui um convite: retorna `204 No Content`, ou `404` se inexistente |
 
 ### Saúde
 

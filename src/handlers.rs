@@ -99,3 +99,16 @@ pub async fn listar_convites(
     let convites = state.storage.listar().await?;
     Ok(Json(convites))
 }
+
+pub async fn excluir_convite(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    Path(codigo): Path<String>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let excluido = state.storage.excluir(&codigo).await?;
+    if excluido {
+        Ok(axum::http::StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NaoEncontrado)
+    }
+}

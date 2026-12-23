@@ -297,6 +297,65 @@ async fn listar_convites_sem_token_retorna_401() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn excluir_convite_sem_token_retorna_401() {
+    let app = app_de_teste();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/convites/ABC12345")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn admin_exclui_convite_e_ele_some_da_listagem() {
+    let app = app_de_teste();
+    let convite = criar_convite(&app, "Maria Silva").await;
+    let codigo = convite["codigo"].as_str().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(req_admin("DELETE", &format!("/convites/{codigo}"), None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let consulta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/convites/{codigo}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(consulta.status(), StatusCode::NOT_FOUND);
+
+    let lista = app
+        .oneshot(req_admin("GET", "/convites", None))
+        .await
+        .unwrap();
+    let corpo = corpo_json(lista).await;
+    assert_eq!(corpo.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn excluir_convite_inexistente_retorna_404() {
+    let app = app_de_teste();
+    let response = app
+        .oneshot(req_admin("DELETE", "/convites/NAOEXISTE", None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[test]
 fn parse_allowed_origins_aceita_lista_e_ignora_espacos() {
     let origens = parse_allowed_origins(

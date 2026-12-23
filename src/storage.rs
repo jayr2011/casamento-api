@@ -56,6 +56,7 @@ pub trait RepositorioConvites: Send + Sync {
         status: Status,
     ) -> Result<Option<Convite>, ErroStorage>;
     async fn listar(&self) -> Result<Vec<Convite>, ErroStorage>;
+    async fn excluir(&self, codigo: &str) -> Result<bool, ErroStorage>;
 }
 
 #[derive(sqlx::FromRow)]
@@ -110,14 +111,6 @@ impl PostgresStorage {
             .await?;
 
         Ok(Self { pool })
-    }
-
-    pub async fn remover_por_codigo(&self, codigo: &str) -> Result<(), ErroStorage> {
-        sqlx::query("DELETE FROM public.convites WHERE codigo = $1")
-            .bind(codigo)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 
     pub async fn fechar(&self) {
@@ -224,6 +217,14 @@ impl RepositorioConvites for PostgresStorage {
 
         rows.into_iter().map(TryInto::try_into).collect()
     }
+
+    async fn excluir(&self, codigo: &str) -> Result<bool, ErroStorage> {
+        let resultado = sqlx::query("DELETE FROM public.convites WHERE codigo = $1")
+            .bind(codigo)
+            .execute(&self.pool)
+            .await?;
+        Ok(resultado.rows_affected() > 0)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -315,6 +316,14 @@ impl RepositorioConvites for MemoryStorage {
         convites.sort_by(|a, b| a.nome.cmp(&b.nome));
         Ok(convites)
     }
+
+    async fn excluir(&self, codigo: &str) -> Result<bool, ErroStorage> {
+        let mut mapa = self
+            .dados
+            .write()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        Ok(mapa.remove(codigo).is_some())
+    }
 }
 
 #[cfg(test)]
@@ -375,10 +384,14 @@ mod tests {
 
             let lista = storage_teste.listar().await.unwrap();
             assert!(lista.iter().any(|c| c.codigo == codigo_teste));
+
+            assert!(storage_teste.excluir(&codigo_teste).await.unwrap());
+            assert!(!storage_teste.excluir(&codigo_teste).await.unwrap());
+            assert!(storage_teste.buscar(&codigo_teste).await.unwrap().is_none());
         })
         .await;
 
-        let _ = storage.remover_por_codigo(&codigo).await;
+        let _ = storage.excluir(&codigo).await;
         if let Err(err) = resultado {
             std::panic::resume_unwind(err.into_panic());
         }

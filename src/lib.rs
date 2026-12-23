@@ -105,6 +105,7 @@ pub fn build_app_com_origens(
             axum::http::Method::GET,
             axum::http::Method::POST,
             axum::http::Method::PUT,
+            axum::http::Method::DELETE,
             axum::http::Method::OPTIONS,
         ])
         .allow_headers([AUTHORIZATION, CONTENT_TYPE]);
@@ -115,7 +116,10 @@ pub fn build_app_com_origens(
             "/convites",
             get(handlers::listar_convites).post(handlers::criar_convites),
         )
-        .route("/convites/{codigo}", get(handlers::obter_convite))
+        .route(
+            "/convites/{codigo}",
+            get(handlers::obter_convite).delete(handlers::excluir_convite),
+        )
         .route(
             "/convites/{codigo}/confirmacao",
             put(handlers::confirmar_presenca),
