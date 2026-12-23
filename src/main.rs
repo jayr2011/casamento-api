@@ -1,8 +1,12 @@
 use std::sync::Arc;
 
 use axum::http::HeaderValue;
+use casamento_api::mercadopago::MercadoPagoHttp;
 use casamento_api::storage::PostgresStorage;
-use casamento_api::{DEFAULT_ALLOWED_ORIGINS, build_app_com_origens, parse_allowed_origins};
+use casamento_api::{
+    ConfigPagamento, DEFAULT_ALLOWED_ORIGINS, DEFAULT_NOTIFICATION_URL, DEFAULT_SITE_URL,
+    build_app_com_origens, parse_allowed_origins,
+};
 
 async fn shutdown_signal() {
     let ctrl_c = async {
@@ -72,13 +76,38 @@ async fn main() {
             std::process::exit(1);
         });
 
+    let mp_access_token = std::env::var("MP_ACCESS_TOKEN").unwrap_or_else(|_| {
+        eprintln!("ERRO: defina a variável de ambiente MP_ACCESS_TOKEN (veja .env.example)");
+        std::process::exit(1);
+    });
+    let mp_webhook_secret = std::env::var("MP_WEBHOOK_SECRET").unwrap_or_else(|_| {
+        eprintln!("ERRO: defina a variável de ambiente MP_WEBHOOK_SECRET (veja .env.example)");
+        std::process::exit(1);
+    });
+    let site_url = std::env::var("SITE_URL").unwrap_or_else(|_| DEFAULT_SITE_URL.to_string());
+    let notification_url =
+        std::env::var("MP_NOTIFICATION_URL").unwrap_or_else(|_| DEFAULT_NOTIFICATION_URL.to_string());
+
+    let mp = MercadoPagoHttp::novo(mp_access_token);
+    let config_pagamento = ConfigPagamento {
+        webhook_secret: mp_webhook_secret,
+        notification_url,
+        site_url,
+    };
+
     let origens_log: Vec<&str> = allowed_origins
         .iter()
         .filter_map(|v| v.to_str().ok())
         .collect();
     tracing::info!(origens = ?origens_log, "origens CORS carregadas");
 
-    let app = build_app_com_origens(Arc::new(storage.clone()), admin_token, allowed_origins);
+    let app = build_app_com_origens(
+        Arc::new(storage.clone()),
+        admin_token,
+        Arc::new(mp),
+        config_pagamento,
+        allowed_origins,
+    );
     let endereco = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&endereco)
         .await

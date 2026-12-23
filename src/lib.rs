@@ -1,6 +1,7 @@
 pub mod codigo;
 pub mod erro;
 pub mod handlers;
+pub mod mercadopago;
 pub mod model;
 pub mod storage;
 
@@ -9,13 +10,16 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderValue, Uri};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::storage::RepositorioConvites;
+use crate::mercadopago::{ClienteMercadoPago, ErroMercadoPago, NovaPreferencia, Pagamento, PreferenciaCriada};
+use crate::storage::Repositorio;
 
 pub const DEFAULT_ALLOWED_ORIGINS: &[&str] = &["http://localhost:3000", "http://localhost:3001"];
+pub const DEFAULT_SITE_URL: &str = "https://jairmeme.com.br";
+pub const DEFAULT_NOTIFICATION_URL: &str = "https://casamento-api.fly.dev/webhooks/mercadopago";
 
 pub fn parse_allowed_origins(raw: &str) -> Result<Vec<HeaderValue>, String> {
     let mut origens = Vec::new();
@@ -76,27 +80,66 @@ pub fn parse_allowed_origins(raw: &str) -> Result<Vec<HeaderValue>, String> {
 }
 
 #[derive(Clone)]
-pub struct AppState {
-    pub storage: Arc<dyn RepositorioConvites>,
-    pub admin_token: String,
+pub struct ConfigPagamento {
+    pub webhook_secret: String,
+    pub notification_url: String,
+    pub site_url: String,
 }
 
-pub fn build_app(storage: Arc<dyn RepositorioConvites>, admin_token: String) -> Router {
+pub struct MercadoPagoIndisponivel;
+
+#[async_trait::async_trait]
+impl ClienteMercadoPago for MercadoPagoIndisponivel {
+    async fn criar_preferencia(
+        &self,
+        _preferencia: &NovaPreferencia,
+    ) -> Result<PreferenciaCriada, ErroMercadoPago> {
+        Err(ErroMercadoPago::RespostaInvalida(
+            "cliente Mercado Pago não configurado".to_string(),
+        ))
+    }
+
+    async fn buscar_pagamento(&self, _payment_id: &str) -> Result<Pagamento, ErroMercadoPago> {
+        Err(ErroMercadoPago::RespostaInvalida(
+            "cliente Mercado Pago não configurado".to_string(),
+        ))
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub storage: Arc<dyn Repositorio>,
+    pub admin_token: String,
+    pub mp: Arc<dyn ClienteMercadoPago>,
+    pub config_pagamento: ConfigPagamento,
+}
+
+pub fn build_app(storage: Arc<dyn Repositorio>, admin_token: String) -> Router {
     let origens = DEFAULT_ALLOWED_ORIGINS
         .iter()
         .map(|origem| HeaderValue::from_static(origem))
         .collect();
-    build_app_com_origens(storage, admin_token, origens)
+    let mp = Arc::new(MercadoPagoIndisponivel);
+    let config_pagamento = ConfigPagamento {
+        webhook_secret: "segredo-de-teste".to_string(),
+        notification_url: DEFAULT_NOTIFICATION_URL.to_string(),
+        site_url: DEFAULT_SITE_URL.to_string(),
+    };
+    build_app_com_origens(storage, admin_token, mp, config_pagamento, origens)
 }
 
 pub fn build_app_com_origens(
-    storage: Arc<dyn RepositorioConvites>,
+    storage: Arc<dyn Repositorio>,
     admin_token: String,
+    mp: Arc<dyn ClienteMercadoPago>,
+    config_pagamento: ConfigPagamento,
     allowed_origins: Vec<HeaderValue>,
 ) -> Router {
     let state = AppState {
         storage,
         admin_token,
+        mp,
+        config_pagamento,
     };
 
     let cors = CorsLayer::new()
@@ -123,6 +166,11 @@ pub fn build_app_com_origens(
         .route(
             "/convites/{codigo}/confirmacao",
             put(handlers::confirmar_presenca),
+        )
+        .route("/contribuicoes", post(handlers::criar_contribuicao))
+        .route(
+            "/webhooks/mercadopago",
+            post(handlers::webhook_mercadopago),
         )
         .layer(cors)
         .layer(TraceLayer::new_for_http())

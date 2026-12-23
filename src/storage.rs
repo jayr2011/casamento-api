@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::codigo::gerar_codigo;
-use crate::model::{Convite, Status};
+use crate::model::{Contribuicao, Convite, Status, StatusContribuicao};
 
 #[derive(Debug)]
 pub enum ErroStorage {
@@ -58,6 +58,26 @@ pub trait RepositorioConvites: Send + Sync {
     async fn listar(&self) -> Result<Vec<Convite>, ErroStorage>;
     async fn excluir(&self, codigo: &str) -> Result<bool, ErroStorage>;
 }
+
+#[async_trait]
+pub trait RepositorioContribuicoes: Send + Sync {
+    async fn criar_contribuicao(
+        &self,
+        contribuicao: &Contribuicao,
+        preference_id: &str,
+    ) -> Result<(), ErroStorage>;
+    async fn buscar_contribuicao(&self, id: &str) -> Result<Option<Contribuicao>, ErroStorage>;
+    async fn atualizar_status_contribuicao(
+        &self,
+        id: &str,
+        status: StatusContribuicao,
+        payment_id: i64,
+    ) -> Result<bool, ErroStorage>;
+}
+
+pub trait Repositorio: RepositorioConvites + RepositorioContribuicoes {}
+
+impl<T> Repositorio for T where T: RepositorioConvites + RepositorioContribuicoes {}
 
 #[derive(sqlx::FromRow)]
 struct ConviteRow {
@@ -227,9 +247,116 @@ impl RepositorioConvites for PostgresStorage {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct ContribuicaoRow {
+    id: String,
+    nome: String,
+    mensagem: Option<String>,
+    presente_id: Option<String>,
+    titulo: String,
+    valor_centavos: i32,
+    status: String,
+    criado_em: DateTime<Utc>,
+    atualizado_em: DateTime<Utc>,
+}
+
+impl TryFrom<ContribuicaoRow> for Contribuicao {
+    type Error = ErroStorage;
+
+    fn try_from(row: ContribuicaoRow) -> Result<Self, Self::Error> {
+        let status = StatusContribuicao::from_db(&row.status).ok_or_else(|| {
+            ErroStorage::DadosInvalidos(format!(
+                "status de contribuição desconhecido: {}",
+                row.status
+            ))
+        })?;
+        Ok(Contribuicao {
+            id: row.id,
+            nome: row.nome,
+            mensagem: row.mensagem,
+            presente_id: row.presente_id,
+            titulo: row.titulo,
+            valor_centavos: i64::from(row.valor_centavos),
+            status,
+            criado_em: row.criado_em.to_rfc3339(),
+            atualizado_em: row.atualizado_em.to_rfc3339(),
+        })
+    }
+}
+
+#[async_trait]
+impl RepositorioContribuicoes for PostgresStorage {
+    async fn criar_contribuicao(
+        &self,
+        contribuicao: &Contribuicao,
+        preference_id: &str,
+    ) -> Result<(), ErroStorage> {
+        let criado_em = parse_data_utc(&contribuicao.criado_em, "criado_em")?;
+        let atualizado_em = parse_data_utc(&contribuicao.atualizado_em, "atualizado_em")?;
+        let valor_centavos = i32::try_from(contribuicao.valor_centavos)
+            .map_err(|_| ErroStorage::DadosInvalidos("valor_centavos excede o limite".to_string()))?;
+
+        sqlx::query(
+            "INSERT INTO public.contribuicoes \
+             (id, nome, mensagem, presente_id, titulo, valor_centavos, status, preference_id, criado_em, atualizado_em) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(&contribuicao.id)
+        .bind(&contribuicao.nome)
+        .bind(&contribuicao.mensagem)
+        .bind(&contribuicao.presente_id)
+        .bind(&contribuicao.titulo)
+        .bind(valor_centavos)
+        .bind(contribuicao.status.as_str())
+        .bind(preference_id)
+        .bind(criado_em)
+        .bind(atualizado_em)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    async fn buscar_contribuicao(&self, id: &str) -> Result<Option<Contribuicao>, ErroStorage> {
+        let row: Option<ContribuicaoRow> = sqlx::query_as(
+            "SELECT id, nome, mensagem, presente_id, titulo, valor_centavos, status, criado_em, atualizado_em \
+             FROM public.contribuicoes \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        row.map(TryInto::try_into).transpose()
+    }
+
+    async fn atualizar_status_contribuicao(
+        &self,
+        id: &str,
+        status: StatusContribuicao,
+        payment_id: i64,
+    ) -> Result<bool, ErroStorage> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "UPDATE public.contribuicoes \
+             SET status = $2, payment_id = $3, atualizado_em = $4 \
+             WHERE id = $1 \
+             RETURNING id",
+        )
+        .bind(id)
+        .bind(status.as_str())
+        .bind(payment_id)
+        .bind(Utc::now())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.is_some())
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct MemoryStorage {
     dados: Arc<RwLock<HashMap<String, Convite>>>,
+    contribuicoes: Arc<RwLock<HashMap<String, Contribuicao>>>,
 }
 
 impl MemoryStorage {
@@ -323,6 +450,48 @@ impl RepositorioConvites for MemoryStorage {
             .write()
             .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
         Ok(mapa.remove(codigo).is_some())
+    }
+}
+
+#[async_trait]
+impl RepositorioContribuicoes for MemoryStorage {
+    async fn criar_contribuicao(
+        &self,
+        contribuicao: &Contribuicao,
+        _preference_id: &str,
+    ) -> Result<(), ErroStorage> {
+        let mut mapa = self
+            .contribuicoes
+            .write()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        mapa.insert(contribuicao.id.clone(), contribuicao.clone());
+        Ok(())
+    }
+
+    async fn buscar_contribuicao(&self, id: &str) -> Result<Option<Contribuicao>, ErroStorage> {
+        let mapa = self
+            .contribuicoes
+            .read()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        Ok(mapa.get(id).cloned())
+    }
+
+    async fn atualizar_status_contribuicao(
+        &self,
+        id: &str,
+        status: StatusContribuicao,
+        _payment_id: i64,
+    ) -> Result<bool, ErroStorage> {
+        let mut mapa = self
+            .contribuicoes
+            .write()
+            .map_err(|_| ErroStorage::DadosInvalidos("lock de memória corrompido".to_string()))?;
+        let Some(contribuicao) = mapa.get_mut(id) else {
+            return Ok(false);
+        };
+        contribuicao.status = status;
+        contribuicao.atualizado_em = Utc::now().to_rfc3339();
+        Ok(true)
     }
 }
 

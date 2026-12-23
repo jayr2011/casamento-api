@@ -3,7 +3,10 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use casamento_api::storage::MemoryStorage;
-use casamento_api::{build_app, build_app_com_origens, parse_allowed_origins};
+use casamento_api::{
+    ConfigPagamento, DEFAULT_NOTIFICATION_URL, DEFAULT_SITE_URL, MercadoPagoIndisponivel,
+    build_app, build_app_com_origens, parse_allowed_origins,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -437,7 +440,18 @@ async fn cors_permite_origens_configuradas_e_autoriza_headers_explicitos() {
     let storage = Arc::new(MemoryStorage::new());
     let origens =
         parse_allowed_origins("https://jairmeme.com.br,https://www.jairmeme.com.br").unwrap();
-    let app = build_app_com_origens(storage, TOKEN.to_string(), origens);
+    let config_pagamento = ConfigPagamento {
+        webhook_secret: "segredo-de-teste".to_string(),
+        notification_url: DEFAULT_NOTIFICATION_URL.to_string(),
+        site_url: DEFAULT_SITE_URL.to_string(),
+    };
+    let app = build_app_com_origens(
+        storage,
+        TOKEN.to_string(),
+        Arc::new(MercadoPagoIndisponivel),
+        config_pagamento,
+        origens,
+    );
 
     let preflight_admin = app
         .clone()

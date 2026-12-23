@@ -62,6 +62,32 @@ Body da confirmação:
 `confirmado` é o único campo do body: `true` grava status `confirmado`,
 `false` grava `recusado`. Campos desconhecidos no JSON são ignorados.
 
+### Pagamentos (Mercado Pago)
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `POST` | `/contribuicoes` | Cria contribuição de presente e preferência no MP → retorna `{ id, init_point }` |
+| `POST` | `/webhooks/mercadopago` | Recebe notificações do MP, valida assinatura HMAC e atualiza o status da contribuição |
+
+Body da contribuição:
+
+```json
+{
+  "nome": "Maria Silva",
+  "mensagem": "Felicidades ao casal!",
+  "presente_id": "geladeira",
+  "titulo": "Presente: Geladeira",
+  "valor_centavos": 15000
+}
+```
+
+`mensagem` e `presente_id` são opcionais; `valor_centavos` é o valor em centavos
+(mínimo `100`). O convidado é redirecionado pelo frontend ao `init_point`
+(Checkout Pro) e, após pagar, retorna ao site pelas `back_urls`. Os status
+possíveis são `pendente`, `aprovado`, `recusado` e `estornado`, atualizados via
+webhook validado pela assinatura `x-signature` (ver
+`docs/2026-12-23-integracao-mercadopago-contribuicoes.md`).
+
 ### Administrativos (header `Authorization: Bearer <ADMIN_TOKEN>`)
 
 | Método | Rota | Descrição |
@@ -104,7 +130,7 @@ fly launch --no-deploy --copy-config
 
 # 2. Definir os secrets obrigatórios
 # (no PowerShell, use aspas simples se a senha contiver '$')
-fly secrets set ADMIN_TOKEN='um-token-seguro' DATABASE_URL='postgresql://...'
+fly secrets set ADMIN_TOKEN='um-token-seguro' DATABASE_URL='postgresql://...' MP_ACCESS_TOKEN='APP_USR-...' MP_WEBHOOK_SECRET='...'
 
 # 3. Fazer deploy (use --ha=false se quiser apenas 1 máquina para custo mínimo)
 fly deploy
