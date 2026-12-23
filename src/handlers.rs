@@ -267,7 +267,13 @@ pub async fn webhook_mercadopago(
         x_request_id,
         x_signature,
     ) {
-        tracing::warn!("assinatura de webhook inválida");
+        tracing::warn!(
+            data_id = %data_id,
+            x_request_id = %x_request_id,
+            x_signature = %x_signature,
+            assinatura_presente = !x_signature.is_empty(),
+            "assinatura de webhook inválida"
+        );
         return Err(ApiError::NaoAutorizado);
     }
 
